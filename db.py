@@ -100,6 +100,55 @@ def init_db():
         if password:
             con.execute("INSERT OR IGNORE INTO users (username,password,role) "
                         "VALUES ('admin',?,'admin')", (hash_password(password),))
+            con.execute("UPDATE users SET password=? WHERE username='admin' AND role='admin'",
+                        (hash_password(password),))
+    seed_users()
+
+
+SEED_FILE = os.environ.get("SEED_FILE", "seed_users.txt")
+
+
+def seed_users():
+    """Create or refresh the staff accounts from the SEED_USERS env variable and/or seed_users.txt.
+
+    One account per line (or separated by ';' in the env variable):
+        username,password,role[,panchayat]
+    role is officer or worker. panchayat is optional: leave it out (or put *) and the person
+    can work in every panchayat; or give a panchayat number or its exact name.
+    Runs on every start, so changing the environment and redeploying is all it takes.
+    """
+    text = os.environ.get("SEED_USERS", "").replace(";", "\n")
+    if os.path.exists(SEED_FILE):
+        with open(SEED_FILE, encoding="utf-8") as f:
+            text += "\n" + f.read()
+    with connect() as con:
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = [p.strip() for p in line.split(",", 3)]
+            if len(parts) < 3 or parts[2] not in ("officer", "worker") or len(parts[1]) < 8:
+                print(f"seed_users: skipped a bad line: {parts[0]}")
+                continue
+            username, password, role = parts[0].lower(), parts[1], parts[2]
+            village = parts[3] if len(parts) == 4 else ""
+            pid = None
+            if village not in ("", "*"):
+                row = con.execute("SELECT id FROM panchayats WHERE name=? OR id=?",
+                                  (village, int(village) if village.isdigit() else -1)).fetchone()
+                if not row:
+                    print(f"seed_users: unknown panchayat for {username}")
+                    continue
+                pid = row["id"]
+            old = con.execute("SELECT role FROM users WHERE username=?", (username,)).fetchone()
+            if old and old["role"] not in ("officer", "worker"):
+                print(f"seed_users: {username} is already used by another kind of account")
+            elif old:
+                con.execute("UPDATE users SET password=?, role=?, panchayat_id=? WHERE username=?",
+                            (hash_password(password), role, pid, username))
+            else:
+                con.execute("INSERT INTO users (username,password,role,panchayat_id) "
+                            "VALUES (?,?,?,?)", (username, hash_password(password), role, pid))
 
 
 def create_user(actor, username, password, role, panchayat_id=None):
@@ -166,17 +215,19 @@ def _log(con, ticket, status, actor, note):
 
 
 def assign(actor, ticket, worker_id, note=""):
-    """The admin (any panchayat) or an officer (own panchayat only) gives work to a worker."""
+    """The admin (any panchayat) or an officer (own panchayat only) gives work to a worker
+    or to an officer."""
     if actor["role"] not in ("admin", "officer"):
         raise PermissionError("ನಿರ್ವಾಹಕರು ಅಥವಾ ಅಧಿಕಾರಿ ಮಾತ್ರ ಕೆಲಸ ವಹಿಸಬಹುದು.")
     with connect() as con:
         ok = con.execute(
             "UPDATE complaints SET worker_id=?, status='Assigned' "
             "WHERE id=? AND status IN ('Received','Assigned') "
-            "AND (?='admin' OR panchayat_id=?) AND EXISTS "
-            "(SELECT 1 FROM users u WHERE u.id=? AND u.role='worker' "
-            " AND u.panchayat_id=complaints.panchayat_id)",
-            (worker_id, ticket, actor["role"], actor["panchayat_id"], worker_id)).rowcount
+            "AND (?='admin' OR ? IS NULL OR panchayat_id=?) AND EXISTS "
+            "(SELECT 1 FROM users u WHERE u.id=? AND u.role IN ('worker','officer') "
+            " AND (u.panchayat_id IS NULL OR u.panchayat_id=complaints.panchayat_id))",
+            (worker_id, ticket, actor["role"], actor["panchayat_id"],
+             actor["panchayat_id"], worker_id)).rowcount
         if not ok:
             raise ValueError("ಈ ದೂರನ್ನು ಆ ಕೆಲಸಗಾರರಿಗೆ ವಹಿಸಲಾಗುವುದಿಲ್ಲ.")
         _log(con, ticket, "Assigned", actor, note.strip())
@@ -186,12 +237,12 @@ NEXT = {"Assigned": "In Progress", "In Progress": "Resolved"}
 
 
 def advance(actor, ticket, note=""):
-    """Assigned -> In Progress -> Resolved, by the assigned worker or the admin."""
-    if actor["role"] not in ("admin", "worker"):
-        raise PermissionError("ನಿರ್ವಾಹಕರು ಅಥವಾ ಕೆಲಸಗಾರರು ಮಾತ್ರ ಪ್ರಗತಿ ಬದಲಿಸಬಹುದು.")
+    """Assigned -> In Progress -> Resolved, by whoever the work is assigned to, or the admin."""
+    if actor["role"] not in ("admin", "worker", "officer"):
+        raise PermissionError("ನಿರ್ವಾಹಕರು ಅಥವಾ ಕೆಲಸ ವಹಿಸಿದವರು ಮಾತ್ರ ಪ್ರಗತಿ ಬದಲಿಸಬಹುದು.")
     with connect() as con:
         c = con.execute("SELECT * FROM complaints WHERE id=?", (ticket,)).fetchone()
-        if not c or (actor["role"] == "worker" and c["worker_id"] != actor["id"]):
+        if not c or (actor["role"] != "admin" and c["worker_id"] != actor["id"]):
             raise PermissionError("ಈ ಕೆಲಸ ನಿಮಗೆ ವಹಿಸಿಲ್ಲ.")
         if c["status"] not in NEXT:
             raise ValueError("ಈ ದೂರನ್ನು ಮುಂದಿನ ಹಂತಕ್ಕೆ ಸರಿಸಲಾಗುವುದಿಲ್ಲ.")
@@ -210,9 +261,9 @@ def advance(actor, ticket, note=""):
 
 
 def save_photo(actor, ticket, kind, image, lat, lon, manual=False, taken_at=None):
-    """The assigned worker stores a before/after photo with its location."""
-    if actor["role"] != "worker":
-        raise PermissionError("ಕೆಲಸಗಾರರು ಮಾತ್ರ ಫೋಟೋ ಸೇರಿಸಬಹುದು.")
+    """Whoever the work is assigned to (worker or officer) stores a before/after photo."""
+    if actor["role"] not in ("worker", "officer"):
+        raise PermissionError("ಕೆಲಸ ವಹಿಸಿದವರು ಮಾತ್ರ ಫೋಟೋ ಸೇರಿಸಬಹುದು.")
     if kind not in ("before", "after") or not image or len(image) > 5_000_000:
         raise ValueError("ಫೋಟೋ ಸರಿಯಿಲ್ಲ.")
     if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180) \
@@ -241,8 +292,8 @@ def add_remark(actor, ticket, note):
     if not note.strip():
         raise ValueError("ಮೊದಲು ಟಿಪ್ಪಣಿ ಬರೆಯಿರಿ.")
     with connect() as con:
-        c = con.execute("SELECT * FROM complaints WHERE id=? AND panchayat_id=?",
-                        (ticket, actor["panchayat_id"])).fetchone()
+        c = con.execute("SELECT * FROM complaints WHERE id=? AND (? IS NULL OR panchayat_id=?)",
+                        (ticket, actor["panchayat_id"], actor["panchayat_id"])).fetchone()
         if not c:
             raise PermissionError("ಇದು ನಿಮ್ಮ ಪಂಚಾಯಿತಿಯ ದೂರು ಅಲ್ಲ.")
         _log(con, ticket, c["status"], actor, "ಅಧಿಕಾರಿಯ ಟಿಪ್ಪಣಿ: " + note.strip())

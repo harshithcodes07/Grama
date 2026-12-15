@@ -81,18 +81,21 @@ def progress_controls(user, c):
 
 
 def assign_controls(user, c):
-    """Pick a worker of the complaint's panchayat and give them the work."""
+    """Pick a worker or an officer for the complaint's panchayat and give them the work."""
     if c["status"] not in ("Received", "Assigned"):
         return
-    workers = {w["username"]: w["id"] for w in db.query(
-        "SELECT * FROM users WHERE role='worker' AND panchayat_id=?", (c["panchayat_id"],))}
-    if not workers:
-        st.warning("ಮೊದಲು ಈ ಪಂಚಾಯಿತಿಗೆ ಕೆಲಸಗಾರರ ಖಾತೆ ರಚಿಸಿ.")
+    staff = db.query("SELECT * FROM users WHERE role IN ('worker','officer') "
+                     "AND (panchayat_id=? OR panchayat_id IS NULL) ORDER BY role DESC, username",
+                     (c["panchayat_id"],))
+    if not staff:
+        st.warning("ಮೊದಲು ಈ ಪಂಚಾಯಿತಿಗೆ ಕೆಲಸಗಾರ ಅಥವಾ ಅಧಿಕಾರಿಯ ಖಾತೆ ರಚಿಸಿ.")
         return
-    who = st.selectbox("ಕೆಲಸಗಾರ", list(workers), key=f"w_{c['id']}",
-                       format_func=lambda w: f"👷 {w}")
+    ids = {w["username"]: w["id"] for w in staff}
+    icon = {w["username"]: "🧑‍💼" if w["role"] == "officer" else "👷" for w in staff}
+    who = st.selectbox("ಕೆಲಸ ವಹಿಸಬೇಕಾದವರು", list(ids), key=f"w_{c['id']}",
+                       format_func=lambda w: f"{icon[w]} {w}")
     if st.button("📌 ಕೆಲಸ ವಹಿಸಿ", key=f"assign_{c['id']}"):
-        run(db.assign, user, c["id"], workers[who])
+        run(db.assign, user, c["id"], ids[who])
 
 
 def photo_controls(user, c):

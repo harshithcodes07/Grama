@@ -1,0 +1,7 @@
+# username,password,role[,panchayat]
+# role: officer or worker. Password: at least 8 characters.
+# Leave the panchayat out (or use *) to let the person work in every panchayat.
+officer1,officer123,officer
+officer2,officer456,officer
+worker1,worker123,worker
+worker2,worker456,worker
