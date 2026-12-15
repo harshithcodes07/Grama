@@ -6,6 +6,7 @@ import citizen
 import db
 import officer
 import worker
+from theme import show_header
 
 PORTALS = {"Citizen": citizen, "Worker": worker,
            "Panchayat Officer": officer, "Admin": admin}
@@ -14,8 +15,7 @@ ROLES = {"Citizen": "citizen", "Worker": "worker",
 
 st.set_page_config(page_title="Gram Panchayat Seva", layout="centered")
 db.init_db()
-st.title("ಗ್ರಾಮ ಪಂಚಾಯತ್ ಸೇವಾ")
-st.caption("Gram Panchayat Seva")
+show_header()
 if "flash" in st.session_state:
     st.success(st.session_state.pop("flash"))
 
