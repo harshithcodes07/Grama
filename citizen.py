@@ -4,16 +4,19 @@ import streamlit as st
 import db
 from common import pick_panchayat, run, show_complaint
 
+ICONS = ["💧", "🚰", "🛣️", "💡", "🗑️", "🌳", "🏗️"]
+
 
 def render(user):
-    report, mine = st.tabs(["ದೂರು ನೀಡಿ", "ನನ್ನ ದೂರುಗಳು"])
+    report, mine = st.tabs(["📢 ದೂರು ನೀಡಿ", "📋 ನನ್ನ ದೂರುಗಳು"])
     with report:
         panchayat_id = pick_panchayat("report")
         with st.form("report", clear_on_submit=False):
-            category = st.selectbox("ಸಮಸ್ಯೆಯ ವಿಧ", db.CATEGORIES)
-            ward = st.text_input("ವಾರ್ಡ್ / ಪ್ರದೇಶ *")
-            text = st.text_area("ಸಮಸ್ಯೆಯನ್ನು ವಿವರಿಸಿ", max_chars=500)
-            if st.form_submit_button("ದೂರು ಸಲ್ಲಿಸಿ"):
+            category = st.radio("⚠️ ಸಮಸ್ಯೆಯ ವಿಧ", db.CATEGORIES,
+                                    format_func=lambda c: f"{ICONS[db.CATEGORIES.index(c)]} {c}")
+            ward = st.text_input("📍 ವಾರ್ಡ್ / ಪ್ರದೇಶ *")
+            text = st.text_area("✍️ ಸಮಸ್ಯೆಯನ್ನು ವಿವರಿಸಿ", max_chars=500)
+            if st.form_submit_button("📤 ದೂರು ಸಲ್ಲಿಸಿ"):
                 if panchayat_id is None:
                     st.error("ಮೊದಲು ಗ್ರಾಮ ಪಂಚಾಯಿತಿ ಆಯ್ಕೆಮಾಡಿ.")
                 else:
