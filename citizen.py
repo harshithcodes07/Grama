@@ -2,24 +2,26 @@
 import streamlit as st
 
 import db
-from common import run, show_complaint
+from common import pick_panchayat, run, show_complaint
 
 
 def render(user):
-    report, mine = st.tabs(["Report a Problem", "My Complaints"])
+    report, mine = st.tabs(["ದೂರು ನೀಡಿ", "ನನ್ನ ದೂರುಗಳು"])
     with report:
-        villages = {p["name"]: p["id"] for p in db.query("SELECT * FROM panchayats ORDER BY name")}
+        panchayat_id = pick_panchayat("report")
         with st.form("report", clear_on_submit=False):
-            village = st.selectbox("Gram Panchayat", list(villages))
-            category = st.selectbox("Problem", db.CATEGORIES)
-            ward = st.text_input("Ward / Area *")
-            text = st.text_area("Describe the problem", max_chars=500)
-            if st.form_submit_button("Submit Complaint"):
-                run(db.add_complaint, user, villages[village], category, ward, text)
+            category = st.selectbox("ಸಮಸ್ಯೆಯ ವಿಧ", db.CATEGORIES)
+            ward = st.text_input("ವಾರ್ಡ್ / ಪ್ರದೇಶ *")
+            text = st.text_area("ಸಮಸ್ಯೆಯನ್ನು ವಿವರಿಸಿ", max_chars=500)
+            if st.form_submit_button("ದೂರು ಸಲ್ಲಿಸಿ"):
+                if panchayat_id is None:
+                    st.error("ಮೊದಲು ಗ್ರಾಮ ಪಂಚಾಯಿತಿ ಆಯ್ಕೆಮಾಡಿ.")
+                else:
+                    run(db.add_complaint, user, panchayat_id, category, ward, text)
     with mine:
         rows = db.complaints("c.citizen_id=?", (user["id"],))
         if not rows:
-            st.info("No complaints yet.")
+            st.info("ಇನ್ನೂ ಯಾವುದೇ ದೂರುಗಳಿಲ್ಲ.")
         for c in rows:
             with st.container(border=True):
                 show_complaint(c)

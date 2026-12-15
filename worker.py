@@ -7,7 +7,7 @@ from common import progress_controls, show_complaint
 
 def render(user):
     rows = db.complaints("c.worker_id=?", (user["id"],))
-    pending, done = st.tabs(["My Work", "Completed"])
+    pending, done = st.tabs(["ನನ್ನ ಕೆಲಸ", "ಪೂರ್ಣಗೊಂಡಿವೆ"])
     with pending:
         for c in [r for r in rows if r["status"] != "Resolved"]:
             with st.container(border=True):

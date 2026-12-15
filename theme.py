@@ -17,6 +17,7 @@ def show_header():
     logo = base64.b64encode(svg.encode()).decode()
     st.markdown(
         '<style>'
+        '[data-testid="stHeader"],[data-testid="InputInstructions"]{display:none}'
         '.hero{background:linear-gradient(135deg,#C62828,#E65100);border-bottom:8px solid #FFCA28;'
         'border-radius:18px;padding:20px;text-align:center;margin-bottom:16px}'
         '.hero img{width:100px}'
@@ -24,10 +25,11 @@ def show_header():
         '[data-testid="stForm"]{border:2px solid #1B7F4B;border-radius:16px}'
         '</style>'
         '<div class="hero">'
-        f'<img alt="Village emblem" src="data:image/svg+xml;base64,{logo}">'
-        '<h2>ಗ್ರಾಮ ಪಂಚಾಯತ್ ಸೇವಾ</h2>'
-        '<p>Gram Panchayat Seva</p>'
-        '<p><small>Student project. Not an official government website.</small></p>'
+        f'<img alt="ಗ್ರಾಮ ಚಿಹ್ನೆ" src="data:image/svg+xml;base64,{logo}">'
+        '<p>ಕರ್ನಾಟಕ</p>'
+        '<h2>ಗ್ರಾಮ ಪಂಚಾಯಿತಿ ಸೇವಾ</h2>'
+        '<p>ತುಮಕೂರು ಜಿಲ್ಲೆ · ಕುಣಿಗಲ್ ತಾಲ್ಲೂಕು</p>'
+        '<p><small>ವಿದ್ಯಾರ್ಥಿ ಯೋಜನೆ. ಇದು ಸರ್ಕಾರದ ಅಧಿಕೃತ ಜಾಲತಾಣವಲ್ಲ.</small></p>'
         '</div>',
         unsafe_allow_html=True,
     )

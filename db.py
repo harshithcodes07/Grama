@@ -7,10 +7,12 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
 
+from places import PANCHAYATS
+
 DB = os.environ.get("GP_DB", "gp_portal.db")
-CATEGORIES = ["Water Supply", "Drainage Blockage", "Road Damage", "Street Light",
-              "Garbage Collection", "Tree Cutting / Plantation",
-              "Public Works (Katta/Culvert)"]
+CATEGORIES = ["ನೀರು ಪೂರೈಕೆ", "ಚರಂಡಿ ಕಟ್ಟಿಕೊಂಡಿದೆ", "ರಸ್ತೆ ಹಾನಿ", "ಬೀದಿ ದೀಪ",
+              "ಕಸ ಸಂಗ್ರಹಣೆ", "ಮರ ಕಡಿಯುವುದು / ಗಿಡ ನೆಡುವುದು",
+              "ಸಾರ್ವಜನಿಕ ಕಾಮಗಾರಿ (ಕಟ್ಟೆ / ಮೋರಿ)"]
 
 
 @contextmanager
@@ -62,7 +64,8 @@ def init_db():
           complaint_id TEXT REFERENCES complaints(id) ON DELETE CASCADE,
           status TEXT, by_user TEXT, at TEXT, note TEXT);
         """)
-        con.execute("INSERT OR IGNORE INTO panchayats (name) VALUES ('Huliyurdurga')")
+        con.executemany("INSERT OR IGNORE INTO panchayats (name) VALUES (?)",
+                        [(name,) for name in PANCHAYATS])
         # The first admin comes from an environment variable, never from the code.
         password = os.environ.get("ADMIN_PASSWORD")
         if password:
@@ -73,17 +76,17 @@ def init_db():
 def create_user(actor, username, password, role, panchayat_id=None):
     """Anyone may register as a citizen. Only the admin creates staff."""
     if role != "citizen" and (not actor or actor["role"] != "admin"):
-        raise PermissionError("Only the admin can create staff accounts.")
+        raise PermissionError("ಸಿಬ್ಬಂದಿ ಖಾತೆಯನ್ನು ನಿರ್ವಾಹಕರು ಮಾತ್ರ ರಚಿಸಬಹುದು.")
     username = username.strip().lower()
     if len(username) < 3 or len(password) < 8:
-        raise ValueError("Username needs 3+ characters and password 8+.")
+        raise ValueError("ಬಳಕೆದಾರ ಹೆಸರು ಕನಿಷ್ಠ 3 ಮತ್ತು ಗುಪ್ತಪದ ಕನಿಷ್ಠ 8 ಅಕ್ಷರ ಇರಬೇಕು.")
     try:
         with connect() as con:
             con.execute("INSERT INTO users (username,password,role,panchayat_id) "
                         "VALUES (?,?,?,?)",
                         (username, hash_password(password), role, panchayat_id))
     except sqlite3.IntegrityError:
-        raise ValueError("That username is already taken.")
+        raise ValueError("ಈ ಬಳಕೆದಾರ ಹೆಸರು ಈಗಾಗಲೇ ಬಳಕೆಯಲ್ಲಿದೆ.")
 
 
 def login(username, password, role):
@@ -100,18 +103,18 @@ def login(username, password, role):
 
 def add_panchayat(actor, name):
     if actor["role"] != "admin":
-        raise PermissionError("Admin only.")
+        raise PermissionError("ನಿರ್ವಾಹಕರಿಗೆ ಮಾತ್ರ.")
     if not name.strip():
-        raise ValueError("Enter a name.")
+        raise ValueError("ಹೆಸರನ್ನು ನಮೂದಿಸಿ.")
     with connect() as con:
         con.execute("INSERT OR IGNORE INTO panchayats (name) VALUES (?)", (name.strip(),))
 
 
 def add_complaint(actor, panchayat_id, category, ward, description):
     if actor["role"] != "citizen":
-        raise PermissionError("Only citizens can report problems.")
+        raise PermissionError("ನಾಗರಿಕರು ಮಾತ್ರ ದೂರು ನೀಡಬಹುದು.")
     if not ward.strip():
-        raise ValueError("Ward / area is required.")
+        raise ValueError("ವಾರ್ಡ್ / ಪ್ರದೇಶ ಕಡ್ಡಾಯ.")
     with connect() as con:
         while True:
             ticket = f"GP-{secrets.randbelow(900000) + 100000}"
@@ -120,7 +123,7 @@ def add_complaint(actor, panchayat_id, category, ward, description):
         con.execute("INSERT INTO complaints VALUES (?,?,?,NULL,?,?,?,'Received',?)",
                     (ticket, panchayat_id, actor["id"], category, ward.strip(),
                      description.strip(), now()))
-        _log(con, ticket, "Received", actor, "Complaint registered.")
+        _log(con, ticket, "Received", actor, "ದೂರು ದಾಖಲಾಗಿದೆ.")
     return ticket
 
 
@@ -131,7 +134,7 @@ def _log(con, ticket, status, actor, note):
 
 def assign(actor, ticket, worker_id, note=""):
     if actor["role"] != "admin":
-        raise PermissionError("Only the admin can assign work.")
+        raise PermissionError("ನಿರ್ವಾಹಕರು ಮಾತ್ರ ಕೆಲಸ ವಹಿಸಬಹುದು.")
     with connect() as con:
         ok = con.execute(
             "UPDATE complaints SET worker_id=?, status='Assigned' "
@@ -140,7 +143,7 @@ def assign(actor, ticket, worker_id, note=""):
             " AND u.panchayat_id=complaints.panchayat_id)",
             (worker_id, ticket, worker_id)).rowcount
         if not ok:
-            raise ValueError("This complaint cannot be assigned to that worker.")
+            raise ValueError("ಈ ದೂರನ್ನು ಆ ಕೆಲಸಗಾರರಿಗೆ ವಹಿಸಲಾಗುವುದಿಲ್ಲ.")
         _log(con, ticket, "Assigned", actor, note.strip())
 
 
@@ -150,33 +153,33 @@ NEXT = {"Assigned": "In Progress", "In Progress": "Resolved"}
 def advance(actor, ticket, note=""):
     """Assigned -> In Progress -> Resolved, by the assigned worker or the admin."""
     if actor["role"] not in ("admin", "worker"):
-        raise PermissionError("Only the admin or worker can change progress.")
+        raise PermissionError("ನಿರ್ವಾಹಕರು ಅಥವಾ ಕೆಲಸಗಾರರು ಮಾತ್ರ ಪ್ರಗತಿ ಬದಲಿಸಬಹುದು.")
     with connect() as con:
         c = con.execute("SELECT * FROM complaints WHERE id=?", (ticket,)).fetchone()
         if not c or (actor["role"] == "worker" and c["worker_id"] != actor["id"]):
-            raise PermissionError("This work is not assigned to you.")
+            raise PermissionError("ಈ ಕೆಲಸ ನಿಮಗೆ ವಹಿಸಿಲ್ಲ.")
         if c["status"] not in NEXT:
-            raise ValueError("This complaint cannot move forward.")
+            raise ValueError("ಈ ದೂರನ್ನು ಮುಂದಿನ ಹಂತಕ್ಕೆ ಸರಿಸಲಾಗುವುದಿಲ್ಲ.")
         new = NEXT[c["status"]]
         ok = con.execute("UPDATE complaints SET status=? WHERE id=? AND status=?",
                          (new, ticket, c["status"])).rowcount
         if not ok:
-            raise ValueError("Someone else just updated this. Refresh the page.")
+            raise ValueError("ಬೇರೆಯವರು ಈಗಷ್ಟೇ ಇದನ್ನು ಬದಲಿಸಿದ್ದಾರೆ. ಪುಟವನ್ನು ರಿಫ್ರೆಶ್ ಮಾಡಿ.")
         _log(con, ticket, new, actor, note.strip())
 
 
 def add_remark(actor, ticket, note):
     """Officers can comment on their own panchayat but cannot change status."""
     if actor["role"] != "officer":
-        raise PermissionError("Officer only.")
+        raise PermissionError("ಅಧಿಕಾರಿಗೆ ಮಾತ್ರ.")
     if not note.strip():
-        raise ValueError("Write a remark first.")
+        raise ValueError("ಮೊದಲು ಟಿಪ್ಪಣಿ ಬರೆಯಿರಿ.")
     with connect() as con:
         c = con.execute("SELECT * FROM complaints WHERE id=? AND panchayat_id=?",
                         (ticket, actor["panchayat_id"])).fetchone()
         if not c:
-            raise PermissionError("Not your panchayat.")
-        _log(con, ticket, c["status"], actor, "Officer remark: " + note.strip())
+            raise PermissionError("ಇದು ನಿಮ್ಮ ಪಂಚಾಯಿತಿಯ ದೂರು ಅಲ್ಲ.")
+        _log(con, ticket, c["status"], actor, "ಅಧಿಕಾರಿಯ ಟಿಪ್ಪಣಿ: " + note.strip())
 
 
 def complaints(where="1=1", args=()):
