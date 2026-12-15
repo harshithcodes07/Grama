@@ -2,7 +2,7 @@
 import streamlit as st
 
 import db
-from common import pick_panchayat, progress_controls, run, show_complaint
+from common import assign_controls, pick_panchayat, progress_controls, run, show_complaint
 
 
 def render(user):
@@ -13,17 +13,7 @@ def render(user):
         for c in db.complaints():
             with st.container(border=True):
                 show_complaint(c)
-                if c["status"] in ("Received", "Assigned"):
-                    workers = {w["username"]: w["id"] for w in db.query(
-                        "SELECT * FROM users WHERE role='worker' AND panchayat_id=?",
-                        (c["panchayat_id"],))}
-                    if workers:
-                        who = st.selectbox("ಕೆಲಸಗಾರ", list(workers), key=f"w_{c['id']}",
-                                           format_func=lambda w: f"👷 {w}")
-                        if st.button("📌 ಕೆಲಸ ವಹಿಸಿ", key=f"assign_{c['id']}"):
-                            run(db.assign, user, c["id"], workers[who])
-                    else:
-                        st.warning("ಮೊದಲು ಈ ಪಂಚಾಯಿತಿಗೆ ಕೆಲಸಗಾರರ ಖಾತೆ ರಚಿಸಿ.")
+                assign_controls(user, c)
                 progress_controls(user, c)
 
     with staff:

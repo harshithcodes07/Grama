@@ -2,7 +2,7 @@
 import streamlit as st
 
 import db
-from common import progress_controls, show_complaint
+from common import photo_controls, progress_controls, show_complaint
 
 
 def render(user):
@@ -12,6 +12,7 @@ def render(user):
         for c in [r for r in rows if r["status"] != "Resolved"]:
             with st.container(border=True):
                 show_complaint(c)
+                photo_controls(user, c)
                 progress_controls(user, c)
     with done:
         for c in [r for r in rows if r["status"] == "Resolved"]:

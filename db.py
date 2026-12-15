@@ -5,7 +5,7 @@ import os
 import secrets
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from places import PANCHAYATS
 
@@ -13,6 +13,16 @@ DB = os.environ.get("GP_DB", "gp_portal.db")
 CATEGORIES = ["ನೀರು ಪೂರೈಕೆ", "ಚರಂಡಿ ಕಟ್ಟಿಕೊಂಡಿದೆ", "ರಸ್ತೆ ಹಾನಿ", "ಬೀದಿ ದೀಪ",
               "ಕಸ ಸಂಗ್ರಹಣೆ", "ಮರ ಕಡಿಯುವುದು / ಗಿಡ ನೆಡುವುದು",
               "ಸಾರ್ವಜನಿಕ ಕಾಮಗಾರಿ (ಕಟ್ಟೆ / ಮೋರಿ)"]
+
+# Deadline (hours) to resolve a complaint, by category.
+# Water supply and drainage: 6 hours. Roads: 15 days. Everything else: 24 hours.
+DEFAULT_SLA_HOURS = 24
+SLA_HOURS = {CATEGORIES[0]: 6, CATEGORIES[1]: 6, CATEGORIES[2]: 15 * 24}
+DUE_FMT = "%Y-%m-%d %H:%M"
+
+
+def due_at(category, start):
+    return (start + timedelta(hours=SLA_HOURS.get(category, DEFAULT_SLA_HOURS))).strftime(DUE_FMT)
 
 
 @contextmanager
@@ -58,12 +68,31 @@ def init_db():
           citizen_id INTEGER NOT NULL REFERENCES users(id),
           worker_id INTEGER REFERENCES users(id),
           category TEXT, ward TEXT, description TEXT,
-          status TEXT NOT NULL, created_at TEXT);
+          status TEXT NOT NULL, created_at TEXT, due_at TEXT);
         CREATE TABLE IF NOT EXISTS history (
           id INTEGER PRIMARY KEY,
           complaint_id TEXT REFERENCES complaints(id) ON DELETE CASCADE,
           status TEXT, by_user TEXT, at TEXT, note TEXT);
+        CREATE TABLE IF NOT EXISTS photos (
+          id INTEGER PRIMARY KEY,
+          complaint_id TEXT NOT NULL REFERENCES complaints(id) ON DELETE CASCADE,
+          kind TEXT NOT NULL CHECK (kind IN ('before','after')),
+          image BLOB NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL,
+          manual INTEGER NOT NULL DEFAULT 0, taken_at TEXT,
+          uploaded_by TEXT, uploaded_at TEXT,
+          UNIQUE (complaint_id, kind));
         """)
+        # Upgrade a database created before deadlines existed.
+        cols = {r["name"] for r in con.execute("PRAGMA table_info(complaints)")}
+        if "due_at" not in cols:
+            con.execute("ALTER TABLE complaints ADD COLUMN due_at TEXT")
+            for r in con.execute("SELECT id, category, created_at FROM complaints").fetchall():
+                try:
+                    start = datetime.strptime(r["created_at"], "%d-%m-%Y %H:%M")
+                except (TypeError, ValueError):
+                    continue
+                con.execute("UPDATE complaints SET due_at=? WHERE id=?",
+                            (due_at(r["category"], start), r["id"]))
         con.executemany("INSERT OR IGNORE INTO panchayats (name) VALUES (?)",
                         [(name,) for name in PANCHAYATS])
         # The first admin comes from an environment variable, never from the code.
@@ -120,9 +149,13 @@ def add_complaint(actor, panchayat_id, category, ward, description):
             ticket = f"GP-{secrets.randbelow(900000) + 100000}"
             if not con.execute("SELECT 1 FROM complaints WHERE id=?", (ticket,)).fetchone():
                 break
-        con.execute("INSERT INTO complaints VALUES (?,?,?,NULL,?,?,?,'Received',?)",
+        created = datetime.now()
+        con.execute("INSERT INTO complaints (id,panchayat_id,citizen_id,worker_id,category,"
+                    "ward,description,status,created_at,due_at) "
+                    "VALUES (?,?,?,NULL,?,?,?,'Received',?,?)",
                     (ticket, panchayat_id, actor["id"], category, ward.strip(),
-                     description.strip(), now()))
+                     description.strip(), created.strftime("%d-%m-%Y %H:%M"),
+                     due_at(category, created)))
         _log(con, ticket, "Received", actor, "ದೂರು ದಾಖಲಾಗಿದೆ.")
     return ticket
 
@@ -133,15 +166,17 @@ def _log(con, ticket, status, actor, note):
 
 
 def assign(actor, ticket, worker_id, note=""):
-    if actor["role"] != "admin":
-        raise PermissionError("ನಿರ್ವಾಹಕರು ಮಾತ್ರ ಕೆಲಸ ವಹಿಸಬಹುದು.")
+    """The admin (any panchayat) or an officer (own panchayat only) gives work to a worker."""
+    if actor["role"] not in ("admin", "officer"):
+        raise PermissionError("ನಿರ್ವಾಹಕರು ಅಥವಾ ಅಧಿಕಾರಿ ಮಾತ್ರ ಕೆಲಸ ವಹಿಸಬಹುದು.")
     with connect() as con:
         ok = con.execute(
             "UPDATE complaints SET worker_id=?, status='Assigned' "
-            "WHERE id=? AND status IN ('Received','Assigned') AND EXISTS "
+            "WHERE id=? AND status IN ('Received','Assigned') "
+            "AND (?='admin' OR panchayat_id=?) AND EXISTS "
             "(SELECT 1 FROM users u WHERE u.id=? AND u.role='worker' "
             " AND u.panchayat_id=complaints.panchayat_id)",
-            (worker_id, ticket, worker_id)).rowcount
+            (worker_id, ticket, actor["role"], actor["panchayat_id"], worker_id)).rowcount
         if not ok:
             raise ValueError("ಈ ದೂರನ್ನು ಆ ಕೆಲಸಗಾರರಿಗೆ ವಹಿಸಲಾಗುವುದಿಲ್ಲ.")
         _log(con, ticket, "Assigned", actor, note.strip())
@@ -161,11 +196,42 @@ def advance(actor, ticket, note=""):
         if c["status"] not in NEXT:
             raise ValueError("ಈ ದೂರನ್ನು ಮುಂದಿನ ಹಂತಕ್ಕೆ ಸರಿಸಲಾಗುವುದಿಲ್ಲ.")
         new = NEXT[c["status"]]
+        if new == "Resolved":  # proof of work: both geo-tagged photos must exist
+            kinds = {r["kind"] for r in con.execute(
+                "SELECT kind FROM photos WHERE complaint_id=?", (ticket,))}
+            if kinds != {"before", "after"}:
+                raise ValueError("ಪರಿಹರಿಸುವ ಮೊದಲು, ಕೆಲಸಕ್ಕೆ ಮೊದಲು ಮತ್ತು ನಂತರದ "
+                                 "ಜಿಯೋ-ಟ್ಯಾಗ್ ಫೋಟೋ ಎರಡೂ ಅಗತ್ಯ.")
         ok = con.execute("UPDATE complaints SET status=? WHERE id=? AND status=?",
                          (new, ticket, c["status"])).rowcount
         if not ok:
             raise ValueError("ಬೇರೆಯವರು ಈಗಷ್ಟೇ ಇದನ್ನು ಬದಲಿಸಿದ್ದಾರೆ. ಪುಟವನ್ನು ರಿಫ್ರೆಶ್ ಮಾಡಿ.")
         _log(con, ticket, new, actor, note.strip())
+
+
+def save_photo(actor, ticket, kind, image, lat, lon, manual=False, taken_at=None):
+    """The assigned worker stores a before/after photo with its location."""
+    if actor["role"] != "worker":
+        raise PermissionError("ಕೆಲಸಗಾರರು ಮಾತ್ರ ಫೋಟೋ ಸೇರಿಸಬಹುದು.")
+    if kind not in ("before", "after") or not image or len(image) > 5_000_000:
+        raise ValueError("ಫೋಟೋ ಸರಿಯಿಲ್ಲ.")
+    if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180) \
+            or (lat == 0 and lon == 0):
+        raise ValueError("ಸ್ಥಳದ ಮಾಹಿತಿ (GPS) ಸರಿಯಿಲ್ಲ.")
+    with connect() as con:
+        c = con.execute("SELECT * FROM complaints WHERE id=? AND worker_id=?",
+                        (ticket, actor["id"])).fetchone()
+        if not c:
+            raise PermissionError("ಈ ಕೆಲಸ ನಿಮಗೆ ವಹಿಸಿಲ್ಲ.")
+        if c["status"] not in ("Assigned", "In Progress"):
+            raise ValueError("ಈ ಹಂತದಲ್ಲಿ ಫೋಟೋ ಸೇರಿಸಲಾಗುವುದಿಲ್ಲ.")
+        con.execute("INSERT OR REPLACE INTO photos (complaint_id,kind,image,lat,lon,manual,"
+                    "taken_at,uploaded_by,uploaded_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                    (ticket, kind, image, lat, lon, int(manual), taken_at,
+                     actor["username"], now()))
+        _log(con, ticket, c["status"], actor,
+             "ಕೆಲಸಕ್ಕೆ ಮೊದಲಿನ ಫೋಟೋ ಸೇರಿಸಲಾಗಿದೆ." if kind == "before"
+             else "ಕೆಲಸದ ನಂತರದ ಫೋಟೋ ಸೇರಿಸಲಾಗಿದೆ.")
 
 
 def add_remark(actor, ticket, note):
